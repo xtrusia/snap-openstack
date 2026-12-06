@@ -1737,6 +1737,25 @@ class EmbeddedObservabilityFeature(ObservabilityFeature):
 class ExternalObservabilityFeature(ObservabilityFeature):
     name = "observability.external"
 
+    def _warn_ignored_collector_storage(self, manifest: Manifest) -> None:
+        """Warn when the shared plan takes collector storage from another scope."""
+        external = manifest.get_feature(self.name)
+        charm_name = "opentelemetry-collector-k8s"
+        requested = external.software.charms.get(charm_name) if external else None
+        requested_storage = requested.model_extra if requested else None
+        if not requested_storage or manifest.find_charm(charm_name) is requested:
+            return
+        if requested_storage.get("storage") or requested_storage.get("storage-map"):
+            click.echo(
+                f"Warning: {charm_name} storage settings under "
+                "features.observability.external.software.charms are ignored.\n"
+                "The plan reads storage from "
+                "features.observability.embedded.software.charms. "
+                "Per-application storage-map entries override storage. "
+                "Collector PVC sizes are fixed at creation.",
+                err=True,
+            )
+
     def run_enable_plans(
         self, deployment: Deployment, config: FeatureConfig, show_hints: bool
     ):
@@ -1752,6 +1771,7 @@ class ExternalObservabilityFeature(ObservabilityFeature):
         )
 
         client = deployment.get_client()
+        self._warn_ignored_collector_storage(self.manifest)
 
         # This feature reapplys the openstack plan: make sure that apply
         # would not change an INFRA_APP (mysql, vault, traefik), and only

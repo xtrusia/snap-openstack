@@ -1161,7 +1161,8 @@ class TestExternalObservabilityEnablePlans:
     """Test enablement plans for ExternalObservabilityFeature."""
 
     def _run_enable_plans(self, feature, deployment, run_plan_obs, is_maas):
-        feature._manifest = Mock()
+        if feature._manifest is None:
+            feature._manifest = Manifest()
         with patch(
             "sunbeam.features.observability.feature.is_maas_deployment",
             return_value=is_maas,
@@ -1169,6 +1170,58 @@ class TestExternalObservabilityEnablePlans:
             feature.run_enable_plans(deployment, Mock(), False)
 
         return [step for call in run_plan_obs.call_args_list for step in call.args[0]]
+
+    @pytest.mark.parametrize(
+        "embedded_size, external_size, common_size, warns",
+        [
+            (None, "50G", None, True),
+            ("8G", "50G", None, True),
+            ("50G", "50G", None, True),
+            ("50G", None, None, False),
+            ("8G", None, "50G", True),
+        ],
+    )
+    def test_warns_when_external_collector_storage_is_ignored(
+        self,
+        deployment,
+        run_plan_obs,
+        juju_helper_obs,
+        capsys,
+        embedded_size,
+        external_size,
+        common_size,
+        warns,
+    ):
+        feature = observability_feature.ExternalObservabilityFeature()
+        charms_by_provider = {}
+        for provider, size in (
+            ("embedded", embedded_size),
+            ("external", external_size),
+        ):
+            charm = {"channel": "2/stable"}
+            if common_size:
+                charm["storage"] = {"persisted": common_size}
+            if size:
+                charm["storage-map"] = {
+                    "opentelemetry-collector": {"persisted": size},
+                    "opentelemetry-collector-infra": {"persisted": size},
+                }
+            charms_by_provider[provider] = {
+                "software": {"charms": {"opentelemetry-collector-k8s": charm}}
+            }
+        feature._manifest = Manifest.model_validate(
+            {"features": {"observability": charms_by_provider}}
+        )
+
+        self._run_enable_plans(feature, deployment, run_plan_obs, is_maas=True)
+
+        output = capsys.readouterr()
+        assert ("Warning:" in output.err) == warns
+        if warns:
+            assert "features.observability.external" in output.err
+            assert "features.observability.embedded" in output.err
+            assert "storage-map entries override storage" in output.err
+            assert "PVC sizes are fixed at creation" in output.err
 
     def test_maas_infra_agent_step_accepts_blocked(
         self, deployment, run_plan_obs, juju_helper_obs
